@@ -1,0 +1,138 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width,initial-scale=1">
+<title>My Assistant</title>
+<style>
+:root{color-scheme:light dark}
+body{font:16px system-ui,sans-serif;max-width:640px;margin:0 auto;padding:16px}
+form{display:flex;flex-wrap:wrap;gap:8px}
+[hidden]{display:none!important}
+input,select,button{font:inherit;padding:8px}
+#title,#email,#password{flex:1 1 100%}
+h2{font-size:1.05rem;margin:24px 0 4px}
+.item{display:flex;gap:8px;align-items:center;padding:8px 0;border-bottom:1px solid #8884}
+.item span{flex:1;overflow-wrap:anywhere}
+small{opacity:.7;display:block}
+.Overdue h2,#error{color:#d33}
+</style>
+</head>
+<body>
+<h1>My Assistant</h1>
+<p id="error" role="alert"></p>
+
+<form id="login" hidden>
+  <input id="email" type="email" placeholder="Email" autocomplete="username" required>
+  <input id="password" type="password" placeholder="Password" autocomplete="current-password" required>
+  <button>Sign in</button>
+</form>
+
+<main id="app" hidden>
+  <p id="summary"></p>
+  <form id="add">
+    <input id="title" placeholder="What do you need to remember?" required>
+    <input id="date" type="date" aria-label="Due date">
+    <select id="repeat" aria-label="Repeat">
+      <option value="">Once</option><option value="day">Daily</option>
+      <option value="week">Weekly</option><option value="month">Monthly</option>
+    </select>
+    <button>Add</button>
+  </form>
+  <div id="list"></div>
+  <p><button id="signout">Sign out</button></p>
+</main>
+
+<script src="https://cdn.jsdelivr.net/npm/@supabase/supabase-js@2"></script>
+<script>
+// The publishable key is meant to be public; the database rules protect the data.
+const $=id=>document.getElementById(id);
+if(!window.supabase)$('error').textContent='Could not load. Check your internet connection and reload.';
+const db=window.supabase.createClient('https://ybgbbxxewraponfjffwv.supabase.co','sb_publishable_s2qCfyCZHns9o3dtqk4GsQ_I3pyHnnr');
+let items=[],signedIn=false;
+const iso=d=>`${d.getFullYear()}-${String(d.getMonth()+1).padStart(2,'0')}-${String(d.getDate()).padStart(2,'0')}`;
+
+// Next due date; monthly keeps the original day, clamped to short months.
+function next(t){
+  const [y,m,d]=t.due.split('-').map(Number);
+  if(t.repeat==='month'){
+    const last=new Date(y,m+1,0).getDate();
+    return iso(new Date(y,m,Math.min(t.day,last)));
+  }
+  return iso(new Date(y,m-1,d+(t.repeat==='week'?7:1)));
+}
+
+async function load(){
+  if(!signedIn)return;
+  const {data,error}=await db.from('tasks').select('*').order('due').order('created_at');
+  if(error){$('error').textContent='Could not load your list: '+error.message;return}
+  items=data;render();
+}
+
+// Run a change, report any failure, then show what the database really holds.
+async function change(query){
+  const {error}=await query;
+  $('error').textContent=error?'Not saved: '+error.message:'';
+  await load();
+  return !error;
+}
+
+function render(){
+  const today=iso(new Date());
+  const groups={Overdue:[],Today:[],'Coming up':[],'No date':[],Done:[]};
+  items.forEach(t=>{
+    groups[t.done?'Done':!t.due?'No date':t.due<today?'Overdue':t.due===today?'Today':'Coming up'].push(t);
+  });
+  $('summary').textContent=`${groups.Today.length} due today, ${groups.Overdue.length} overdue`;
+  $('list').replaceChildren(...Object.entries(groups).filter(([,l])=>l.length).map(([name,l])=>{
+    const s=document.createElement('section');s.className=name;
+    const h=document.createElement('h2');h.textContent=name;s.append(h);
+    l.forEach(t=>{
+      const row=document.createElement('div');row.className='item';
+      const box=document.createElement('input');box.type='checkbox';box.checked=t.done;
+      box.setAttribute('aria-label','Done: '+t.title);
+      box.onchange=()=>{
+        box.disabled=true;
+        const update=t.repeat&&box.checked?{due:next(t)}:{done:box.checked};
+        change(db.from('tasks').update(update).eq('id',t.id));
+      };
+      const text=document.createElement('span');text.textContent=t.title;
+      const info=document.createElement('small');
+      info.textContent=[t.due,t.repeat&&'every '+t.repeat].filter(Boolean).join(' · ');
+      text.append(info);
+      const del=document.createElement('button');del.textContent='Delete';
+      del.onclick=()=>{if(confirm('Delete "'+t.title+'"?'))change(db.from('tasks').delete().eq('id',t.id))};
+      row.append(box,text,del);s.append(row);
+    });
+    return s;
+  }));
+}
+
+$('add').onsubmit=async e=>{
+  e.preventDefault();
+  const title=$('title').value.trim();if(!title)return;
+  const repeat=$('repeat').value;
+  const due=$('date').value||(repeat?iso(new Date()):null);
+  const ok=await change(db.from('tasks').insert({title,due,repeat,day:due?Number(due.slice(8)):null}));
+  if(ok)e.target.reset();
+};
+
+$('login').onsubmit=async e=>{
+  e.preventDefault();
+  const {error}=await db.auth.signInWithPassword({email:$('email').value,password:$('password').value});
+  $('error').textContent=error?error.message:'';
+  if(!error)e.target.reset();
+};
+$('signout').onclick=()=>db.auth.signOut();
+
+db.auth.onAuthStateChange((_event,session)=>{
+  signedIn=!!session;
+  $('login').hidden=signedIn;
+  $('app').hidden=!signedIn;
+  if(!signedIn){items=[];$('list').replaceChildren()}
+  setTimeout(load); // Supabase calls must not run inside this callback.
+});
+document.addEventListener('visibilitychange',()=>{if(!document.hidden)load()});
+</script>
+</body>
+</html>
